@@ -27,6 +27,7 @@
     "test": "npm run build && vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "npm run build && vitest run tests/integration",
+    "bench": "npm run build && node bench/run-bench.mjs",
     "check": "npm run typecheck && npm test"
   },
   "keywords": [

@@ -73,8 +73,22 @@ test("checkout survives a lost payment response", async () => {
 
 A handler that accidentally reuses a constant key across separate orders still produces 1 effect on a single-order test while silently dropping a second customer's order. Use `witness.assertOperationIdentities(["order-101", "order-101", "order-102"])` to verify both retry stability and distinctness across independent operations.
 
+## Included Real-World Examples
+
+- **`examples/checkout/checkout.ts`** — Broken vs. safe payment retry loop under `disconnect-after-commit`.
+- **`examples/ai-agent-tool/tool-call.ts`** — Preventing duplicate external tickets/actions when an AI agent retries a tool call using a deterministic `(conversationId, toolCallId)` key.
+- **`examples/temporal-activity/activity.ts`** — Verifying Temporal Activity retry safety with a `workflowId:runId:activityId` key (never keyed by `attempt`).
+
+## Measured Local Benchmark (`npm run bench`)
+
+Run `npm run bench` to reproduce on your machine. Measured on Node `v24.19.0` (`win32 x64`, 12 vCPUs):
+
+- **In-memory ledger (10,000 commit/replay ops):** `95.8 ms` (`104,350 ops/s`)
+- **Witness create + close (50 loopback cycles):** `91.9 ms` (`1.84 ms/cycle`)
+- **100 concurrent HTTP requests sharing 1 key:** `221.0 ms` (`100` HTTP `201`, `1` committed effect)
+
 ## Guarantees and Limitations
 
 RetryWitness verifies your application's retry and idempotency behavior against a controlled, deterministic downstream HTTP model. Passing RetryWitness proves your client handles the configured failure boundaries cleanly; it does not prove exactly-once semantics in an arbitrary third-party production service.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/failure-modes.md](docs/failure-modes.md).
+See [docs/architecture.md](docs/architecture.md), [docs/failure-modes.md](docs/failure-modes.md), and [CHANGELOG.md](CHANGELOG.md).
