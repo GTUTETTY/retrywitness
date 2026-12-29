@@ -10,7 +10,43 @@ Test what happens when an API commits your request, then the connection drops be
 - Verifies both retry stability and multi-operation key independence
 - Works locally and in CI with no Docker, no external services, and no API keys
 
-## Quick Example
+## Try It in 10 Seconds
+
+```bash
+npx retrywitness demo
+```
+
+```text
+RetryWitness v0.1.0 — Deterministic Retry Side-Effect Demo
+Local loopback HTTP server, zero external services.
+
+Scenario                         Worker   Attempts  Effects  Result
+-------------------------------------------------------------------
+Normal execution                 unsafe   1         1        PASS
+Lost response after commit       unsafe   2         2        FAIL (duplicate!)
+Lost response after commit       safe     2         1        PASS
+Two distinct orders + retry      safe     3         2        PASS
+
+Captured failure diagnostic (unsafe worker):
+-------------------------------------------------------------------
+Expected 1 committed effect(s), received 2.
+
+  Attempt 1  POST /charges  key=A
+             Effect committed (eff_001) -> Connection closed before response
+
+  Attempt 2  POST /charges  key=B
+             Effect committed (eff_002) -> HTTP 201
+
+Diagnosis: Idempotency key changed between attempts, causing duplicate side effects.
+
+Key sequence: A -> B
+-------------------------------------------------------------------
+Fix: bind Idempotency-Key to the logical orderId before the retry loop.
+```
+
+Pass `--json` (`npx retrywitness demo --json`) for machine-readable output.
+
+## Quick SDK Example
 
 ```ts
 import { test } from "vitest";
@@ -31,23 +67,6 @@ test("checkout survives a lost payment response", async () => {
   witness.assertEffects(1);
   witness.assertStableKey();
 });
-```
-
-When a retry loop generates a fresh key per attempt (`payBroken`), RetryWitness fails with a redacted, ordered timeline:
-
-```text
-Idempotency key changed on attempt 2.
-
-  Attempt 1  POST /charges  key=A
-             Effect committed (eff_001) -> Connection closed before response
-
-  Attempt 2  POST /charges  key=B
-             Effect committed (eff_002) -> HTTP 201
-
-Diagnosis: Idempotency key must remain identical across retries of the same logical operation.
-
-Expected: A -> A
-Received: A -> B
 ```
 
 ## Why Effect Counting Alone Is Not Enough

@@ -4,6 +4,9 @@
   "description": "Deterministic testing for retry-induced duplicate side effects.",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "retrywitness": "./dist/cli.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -21,10 +24,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
-    "test": "vitest run",
+    "test": "npm run build && vitest run",
     "test:unit": "vitest run tests/unit",
-    "test:integration": "vitest run tests/integration",
-    "check": "npm run typecheck && npm test && npm run build"
+    "test:integration": "npm run build && vitest run tests/integration",
+    "check": "npm run typecheck && npm test"
   },
   "keywords": [
     "idempotency",
