@@ -34,8 +34,12 @@ async function runBench() {
   const cycles = 50;
   const tStart0 = performance.now();
   for (let i = 0; i < cycles; i += 1) {
-    await using w = await createWitness();
-    w.post("/health");
+    const w = await createWitness();
+    try {
+      w.post("/health");
+    } finally {
+      await w.close();
+    }
   }
   const cycleMs = performance.now() - tStart0;
   console.log(
@@ -43,28 +47,32 @@ async function runBench() {
   );
 
   // 3. Concurrent HTTP deduplication (100 simultaneous requests -> 1 effect)
-  await using w = await createWitness();
-  w.post("/charges");
-  const tConc0 = performance.now();
-  const statuses = await Promise.all(
-    Array.from({ length: 100 }, () =>
-      fetch(`${w.url}/charges`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": "bench-concurrent-1",
-        },
-        body: JSON.stringify({ orderId: "bench-1", amount: 500 }),
-      }).then((r) => r.status),
-    ),
-  );
-  const concMs = performance.now() - tConc0;
-  const all201 = statuses.every((s) => s === 201);
-  w.assertAttempts(100);
-  w.assertEffects(1);
-  console.log(
-    `3. 100 concurrent HTTP dedup requests : ${concMs.toFixed(1)} ms (all201=${all201}, effects=1)`,
-  );
+  const w = await createWitness();
+  try {
+    w.post("/charges");
+    const tConc0 = performance.now();
+    const statuses = await Promise.all(
+      Array.from({ length: 100 }, () =>
+        fetch(`${w.url}/charges`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": "bench-concurrent-1",
+          },
+          body: JSON.stringify({ orderId: "bench-1", amount: 500 }),
+        }).then((r) => r.status),
+      ),
+    );
+    const concMs = performance.now() - tConc0;
+    const all201 = statuses.every((s) => s === 201);
+    w.assertAttempts(100);
+    w.assertEffects(1);
+    console.log(
+      `3. 100 concurrent HTTP dedup requests : ${concMs.toFixed(1)} ms (all201=${all201}, effects=1)`,
+    );
+  } finally {
+    await w.close();
+  }
 }
 
 runBench().catch((err) => {
