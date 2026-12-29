@@ -1,0 +1,43 @@
+{
+  "name": "retrywitness",
+  "version": "0.1.0",
+  "description": "Deterministic testing for retry-induced duplicate side effects.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "keywords": [
+    "idempotency",
+    "retries",
+    "fault-injection",
+    "testing",
+    "distributed-systems",
+    "vitest",
+    "reliability"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
