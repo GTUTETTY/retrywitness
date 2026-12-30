@@ -1,3 +1,4 @@
+import { formatDurationCompact } from "./clock.js";
 import type { AttemptRecord, WitnessSnapshot } from "./types.js";
 
 export class WitnessAssertionError extends Error {
@@ -10,18 +11,27 @@ export class WitnessAssertionError extends Error {
   }
 }
 
-function formatOutcome(attempt: AttemptRecord): string {
+function formatOutcome(attempt: AttemptRecord, ttlMs: number | null): string {
+  const expiryTag =
+    attempt.expiredPriorEffectId !== null
+      ? ttlMs !== null
+        ? ` [prior key ${attempt.keyAlias ?? "?"} expired after ${formatDurationCompact(ttlMs)}; replaces ${attempt.expiredPriorEffectId}]`
+        : ` [prior key ${attempt.keyAlias ?? "?"} expired; replaces ${attempt.expiredPriorEffectId}]`
+      : "";
+
   switch (attempt.outcome) {
     case "committed":
-      return `Effect committed (${attempt.effectId ?? "?"}) -> HTTP ${attempt.responseStatus ?? "?"}`;
+      return `Effect committed (${attempt.effectId ?? "?"}) -> HTTP ${attempt.responseStatus ?? "?"}${expiryTag}`;
     case "replayed":
       return `Effect replayed (${attempt.effectId ?? "?"}) -> HTTP ${attempt.responseStatus ?? "?"}`;
     case "disconnected-after-commit":
-      return `Effect committed (${attempt.effectId ?? "?"}) -> Connection closed before response`;
+      return `Effect committed (${attempt.effectId ?? "?"}) -> Connection closed before response${expiryTag}`;
     case "failed-before-commit":
       return `No effect committed -> HTTP ${attempt.responseStatus ?? "?"} (fail-before-commit)`;
     case "conflict":
-      return `Rejected HTTP 409 -> Idempotency key reused with different payload`;
+      return `Rejected HTTP ${attempt.responseStatus ?? 409} -> Idempotency key reused with different payload`;
+    case "concurrent-conflict":
+      return `Rejected HTTP ${attempt.responseStatus ?? 409} -> Concurrent request already in progress for idempotency key`;
     case "invalid-request":
       return `Rejected HTTP ${attempt.responseStatus ?? "?"} (invalid request)`;
   }
@@ -31,13 +41,21 @@ export function formatTimeline(snapshot: WitnessSnapshot): string {
   if (snapshot.attempts.length === 0) {
     return "  (no requests reached RetryWitness)";
   }
+  const showElapsed =
+    snapshot.clockMode === "manual" ||
+    snapshot.attempts.some((a) => a.expiredPriorEffectId !== null);
+  const originMs = snapshot.attempts[0]?.timestampMs ?? snapshot.startedAtMs;
+
   return snapshot.attempts
     .map((a) => {
       const keyLabel = a.keyAlias !== null ? `key=${a.keyAlias}` : "key=<missing>";
       const opLabel = a.operationId !== null ? ` op=${a.operationId}` : "";
+      const timeLabel = showElapsed
+        ? `  t=+${formatDurationCompact(Math.max(0, a.timestampMs - originMs))}`
+        : "";
       return [
-        `  Attempt ${a.attemptNumber}  ${a.method} ${a.path}  ${keyLabel}${opLabel}`,
-        `             ${formatOutcome(a)}`,
+        `  Attempt ${a.attemptNumber}  ${a.method} ${a.path}  ${keyLabel}${opLabel}${timeLabel}`,
+        `             ${formatOutcome(a, snapshot.idempotencyTtlMs)}`,
       ].join("\n");
     })
     .join("\n\n");
@@ -84,13 +102,23 @@ export function assertEffects(snapshot: WitnessSnapshot, expected: number): void
   const actual = snapshot.effects.length;
   if (actual !== expected) {
     const keyAliases = snapshot.attempts.map((a) => a.keyAlias ?? "<missing>");
-    const uniqueNonMissing = new Set(snapshot.attempts.map((a) => a.keyAlias).filter((k) => k !== null));
+    const uniqueNonMissing = new Set(
+      snapshot.attempts.map((a) => a.keyAlias).filter((k) => k !== null),
+    );
     let diagnosis: string;
     if (actual > expected) {
-      if (snapshot.attempts.some((a) => !a.hasKey)) {
-        diagnosis = "Requests did not send an idempotency key, so retries committed duplicate effects.";
+      if (snapshot.expiredRecommits > 0 && uniqueNonMissing.size <= expected) {
+        const ttlLabel =
+          snapshot.idempotencyTtlMs !== null
+            ? ` (${formatDurationCompact(snapshot.idempotencyTtlMs)})`
+            : "";
+        diagnosis = `Retry arrived after the provider's idempotency retention window expired${ttlLabel}, committing a duplicate side effect even though the idempotency key was reused.`;
+      } else if (snapshot.attempts.some((a) => !a.hasKey)) {
+        diagnosis =
+          "Requests did not send an idempotency key, so retries committed duplicate effects.";
       } else if (uniqueNonMissing.size > expected) {
-        diagnosis = "Idempotency key changed between attempts, causing duplicate side effects.";
+        diagnosis =
+          "Idempotency key changed between attempts, causing duplicate side effects.";
       } else {
         diagnosis = "Multiple distinct effects were committed.";
       }
@@ -109,6 +137,20 @@ export function assertEffects(snapshot: WitnessSnapshot, expected: number): void
       diagnosis,
       snapshot,
       extra,
+    );
+  }
+}
+
+export function assertNoExpiredRecommits(snapshot: WitnessSnapshot): void {
+  if (snapshot.expiredRecommits > 0) {
+    const ttlLabel =
+      snapshot.idempotencyTtlMs !== null
+        ? ` (${formatDurationCompact(snapshot.idempotencyTtlMs)})`
+        : "";
+    fail(
+      `Detected ${snapshot.expiredRecommits} duplicate commit(s) after idempotency key expiry.`,
+      `Your retry horizon exceeds the provider's idempotency retention window${ttlLabel}. Bound retry duration below TTL or verify completion via a read/reconcile endpoint before retrying.`,
+      snapshot,
     );
   }
 }

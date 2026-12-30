@@ -1,52 +1,57 @@
 # RetryWitness
 
-**Catch duplicate side effects caused by retries.**
+**Catch duplicate side effects caused by retries — including after idempotency keys expire.**
 
-Test what happens when an API commits your request, then the connection drops before your application receives the response.
+Test what happens when an API commits your request, then the connection drops before your application receives the response, or when a delayed retry / DLQ replay arrives after the provider's deduplication window expires.
 
 - Real local HTTP server (`node:http`), zero runtime dependencies
-- Deterministic fault sequences (`fail-before-commit`, `disconnect-after-commit`, `success`)
+- Deterministic fault sequences (`fail-before-commit`, `disconnect-after-commit`, `concurrent-conflict`, `success`)
+- Manual virtual clock (`witness.clock.advance({ hours: 25 })`) and provider profiles (starting with `resend-email`: 24h TTL, `409 invalid_idempotent_request`, `409 concurrent_idempotent_requests`, 256-char key limit)
 - Independent effect ledger with payload-conflict detection and redacted key aliases
-- Verifies both retry stability and multi-operation key independence
+- Verifies retry stability, TTL safety, and multi-operation key independence
 - Works locally and in CI with no Docker, no external services, and no API keys
 
 ## Try It in 10 Seconds
 
 ```bash
 npx retrywitness demo
+npx retrywitness demo expiry
 ```
 
 ```text
-RetryWitness v0.1.0 — Deterministic Retry Side-Effect Demo
-Local loopback HTTP server, zero external services.
+RetryWitness v0.1.0 — Idempotency TTL Expiry Demo (profile: resend-email, 24h TTL)
+Local loopback HTTP server + manual virtual clock, zero sleeps.
 
-Scenario                         Worker   Attempts  Effects  Result
+Same logical operation. Same idempotency key. Same payload.
+
+Retry Delay              Attempts  Emails  Result
 -------------------------------------------------------------------
-Normal execution                 unsafe   1         1        PASS
-Lost response after commit       unsafe   2         2        FAIL (duplicate!)
-Lost response after commit       safe     2         1        PASS
-Two distinct orders + retry      safe     3         2        PASS
+Retry after  1 second    2         1 email  PASS
+Retry after 23 hours     2         1 email  PASS
+Retry after 25 hours     2         2 emails FAIL (TTL expired!)
 
-Captured failure diagnostic (unsafe worker):
+Captured failure diagnostic (25h retry):
 -------------------------------------------------------------------
 Expected 1 committed effect(s), received 2.
 
-  Attempt 1  POST /charges  key=A
+  Attempt 1  POST /emails  key=A  t=+0s
              Effect committed (eff_001) -> Connection closed before response
 
-  Attempt 2  POST /charges  key=B
-             Effect committed (eff_002) -> HTTP 201
+  Attempt 2  POST /emails  key=A  t=+25h
+             Effect committed (eff_002) -> HTTP 200 [prior key A expired after 24h; replaces eff_001]
 
-Diagnosis: Idempotency key changed between attempts, causing duplicate side effects.
+Diagnosis: Retry arrived after the provider's idempotency retention window expired (24h), committing a duplicate side effect even though the idempotency key was reused.
 
-Key sequence: A -> B
+Key sequence: A -> A
 -------------------------------------------------------------------
-Fix: bind Idempotency-Key to the logical orderId before the retry loop.
+Fix: cap retry/DLQ replay horizon below the provider's 24h TTL, or reconcile before retrying.
 ```
 
-Pass `--json` (`npx retrywitness demo --json`) for machine-readable output.
+Pass `--json` (`npx retrywitness demo --json` or `npx retrywitness demo expiry --json`) for machine-readable output.
 
-## Quick SDK Example
+## Quick SDK Examples
+
+### 1. Lost Response After Commit
 
 ```ts
 import { test } from "vitest";
@@ -69,6 +74,30 @@ test("checkout survives a lost payment response", async () => {
 });
 ```
 
+### 2. Provider Retention Window (Virtual Clock + `resend-email` Profile)
+
+```ts
+import { test } from "vitest";
+import { createWitness } from "retrywitness";
+
+test("detects duplicate email when a retry exceeds Resend's 24h retention window", async () => {
+  await using witness = await createWitness({
+    profile: "resend-email",
+    clock: "manual",
+  });
+
+  witness.post("/emails", { fault: "disconnect-after-commit" });
+
+  await sendWelcomeEmail(witness.url, "user-123"); // commits eff_001, then drops TCP
+  witness.clock.advance({ hours: 25 });            // deterministic virtual time, zero sleep
+  await sendWelcomeEmail(witness.url, "user-123"); // same key, past 24h -> eff_002
+
+  witness.assertStableKey();           // passes (key was A -> A)
+  witness.assertNoExpiredRecommits();  // fails with exact TTL diagnostic
+  witness.assertEffects(1);            // fails: expected 1, received 2
+});
+```
+
 ## Why Effect Counting Alone Is Not Enough
 
 A handler that accidentally reuses a constant key across separate orders still produces 1 effect on a single-order test while silently dropping a second customer's order. Use `witness.assertOperationIdentities(["order-101", "order-101", "order-102"])` to verify both retry stability and distinctness across independent operations.
@@ -76,6 +105,7 @@ A handler that accidentally reuses a constant key across separate orders still p
 ## Included Real-World Examples
 
 - **`examples/checkout/checkout.ts`** — Broken vs. safe payment retry loop under `disconnect-after-commit`.
+- **`examples/resend-email/send-email.ts`** — Resend-compatible client distinguishing retryable `409 concurrent_idempotent_requests` from fatal `409 invalid_idempotent_request`.
 - **`examples/ai-agent-tool/tool-call.ts`** — Preventing duplicate external tickets/actions when an AI agent retries a tool call using a deterministic `(conversationId, toolCallId)` key.
 - **`examples/temporal-activity/activity.ts`** — Verifying Temporal Activity retry safety with a `workflowId:runId:activityId` key (never keyed by `attempt`).
 
@@ -89,6 +119,6 @@ Run `npm run bench` to reproduce on your machine. Measured on Node `v24.19.0` (`
 
 ## Guarantees and Limitations
 
-RetryWitness verifies your application's retry and idempotency behavior against a controlled, deterministic downstream HTTP model. Passing RetryWitness proves your client handles the configured failure boundaries cleanly; it does not prove exactly-once semantics in an arbitrary third-party production service.
+RetryWitness verifies your application's retry and idempotency behavior against a controlled, deterministic downstream HTTP model. Versioned provider profiles (such as `resend-email@2026-12`) encode documented retention windows and `409` error contracts for local testing; they do not claim 100% parity with live third-party services or prove end-to-end exactly-once semantics in production.
 
 See [docs/architecture.md](docs/architecture.md), [docs/failure-modes.md](docs/failure-modes.md), and [CHANGELOG.md](CHANGELOG.md).

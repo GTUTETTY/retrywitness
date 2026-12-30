@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createWitness, WitnessAssertionError } from "./index.js";
 import { payBroken, paySafe } from "./demo-checkout.js";
+import { formatExpiryDemo, runExpiryDemo } from "./demo-expiry.js";
 
 interface ScenarioResult {
   readonly name: string;
@@ -160,14 +161,25 @@ async function runDemo(asJson: boolean): Promise<number> {
   return 0;
 }
 
+async function runExpiry(asJson: boolean): Promise<number> {
+  const report = await runExpiryDemo();
+  if (asJson) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return 0;
+  }
+  process.stdout.write(`${formatExpiryDemo(report)}\n`);
+  return 0;
+}
+
 function printHelp(): void {
   const help = [
     "retrywitness — deterministic testing for retry-induced duplicate side effects",
     "",
     "Usage:",
-    "  retrywitness demo [--json]   Run broken vs safe checkout retry demo locally",
-    "  retrywitness --version       Print version",
-    "  retrywitness --help          Show this help",
+    "  retrywitness demo [--json]         Run broken vs safe checkout retry demo locally",
+    "  retrywitness demo expiry [--json]  Run Resend 24h idempotency TTL expiry demo (virtual clock)",
+    "  retrywitness --version             Print version",
+    "  retrywitness --help                Show this help",
   ].join("\n");
   process.stdout.write(`${help}\n`);
 }
@@ -184,12 +196,18 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   const cmd = args[0];
   if (cmd === "demo") {
-    const unknown = args.slice(1).filter((a) => a !== "--json");
-    if (unknown.length > 0) {
-      process.stderr.write(`Unknown option(s) for demo: ${unknown.join(", ")}\n`);
-      return 2;
+    const rest = args.slice(1);
+    const asJson = rest.includes("--json");
+    const positional = rest.filter((a) => a !== "--json");
+
+    if (positional.length === 0) {
+      return runDemo(asJson);
     }
-    return runDemo(args.includes("--json"));
+    if (positional.length === 1 && positional[0] === "expiry") {
+      return runExpiry(asJson);
+    }
+    process.stderr.write(`Unknown option(s) for demo: ${positional.join(", ")}\n`);
+    return 2;
   }
   process.stderr.write(`Unknown command: ${cmd}\nRun 'retrywitness --help' for usage.\n`);
   return 2;

@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
-import type { EffectLedger } from "./ledger.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { type EffectLedger, validateTtlMs } from "./ledger.js";
+import { GENERIC_PROFILE_DEFAULTS, type ProviderProfile } from "./profiles.js";
 import type { FaultKind, RouteOptions, WitnessOptions } from "./types.js";
 
 interface RegisteredRoute {
@@ -10,6 +12,8 @@ interface RegisteredRoute {
   readonly faults: readonly FaultKind[];
   readonly statusCode: number;
   readonly failureStatusCode: number;
+  readonly idempotencyTtlMs: number | null | undefined;
+  readonly inFlightDelayMs: number;
   readonly responseBody: RouteOptions["responseBody"];
   hitCount: number;
 }
@@ -18,17 +22,21 @@ export class WitnessTransport {
   private readonly server: Server;
   private readonly sockets = new Set<Socket>();
   private readonly routes = new Map<string, RegisteredRoute>();
+  private readonly inFlightKeys = new Set<string>();
   private readonly maxBodyBytes: number;
   private readonly host: string;
+  private readonly profile: ProviderProfile | null;
   private baseUrl: string | null = null;
   private closed = false;
 
   public constructor(
     private readonly ledger: EffectLedger,
     options: WitnessOptions = {},
+    profile: ProviderProfile | null = null,
   ) {
     this.maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024;
     this.host = options.host ?? "127.0.0.1";
+    this.profile = profile;
     this.server = createServer((req, res) => {
       void this.handleRequest(req, res);
     });
@@ -57,13 +65,35 @@ export class WitnessTransport {
           ? [options.fault]
           : [];
 
+    const inFlightDelayMs = options.inFlightDelayMs ?? 0;
+    if (!Number.isFinite(inFlightDelayMs) || inFlightDelayMs < 0) {
+      throw new RangeError(
+        `inFlightDelayMs must be a finite non-negative number of ms, received ${String(inFlightDelayMs)}.`,
+      );
+    }
+
+    const idempotencyTtlMs =
+      options.idempotencyTtlMs !== undefined
+        ? validateTtlMs(options.idempotencyTtlMs)
+        : undefined;
+
+    const defaultHeader =
+      this.profile?.idempotencyHeader ?? GENERIC_PROFILE_DEFAULTS.idempotencyHeader;
+    const defaultStatus =
+      this.profile?.defaultStatusCode ?? GENERIC_PROFILE_DEFAULTS.defaultStatusCode;
+    const defaultFailureStatus =
+      this.profile?.defaultFailureStatusCode ??
+      GENERIC_PROFILE_DEFAULTS.defaultFailureStatusCode;
+
     this.routes.set(`${normMethod} ${normPath}`, {
       method: normMethod,
       path: normPath,
-      idempotencyHeader: (options.idempotencyKey ?? "Idempotency-Key").toLowerCase(),
+      idempotencyHeader: (options.idempotencyKey ?? defaultHeader).toLowerCase(),
       faults,
-      statusCode: options.statusCode ?? 201,
-      failureStatusCode: options.failureStatusCode ?? 503,
+      statusCode: options.statusCode ?? defaultStatus,
+      failureStatusCode: options.failureStatusCode ?? defaultFailureStatus,
+      idempotencyTtlMs,
+      inFlightDelayMs,
       responseBody: options.responseBody,
       hitCount: 0,
     });
@@ -99,6 +129,7 @@ export class WitnessTransport {
       return;
     }
     this.closed = true;
+    this.inFlightKeys.clear();
     for (const socket of this.sockets) {
       socket.destroy();
     }
@@ -172,33 +203,58 @@ export class WitnessTransport {
       }
     }
 
+    const trimmedKey =
+      idempotencyKey !== null && idempotencyKey.trim() !== ""
+        ? idempotencyKey.trim()
+        : null;
+    const lockKey = trimmedKey !== null ? `${method}\0${path}\0${trimmedKey}` : null;
+
+    if (route.inFlightDelayMs > 0 && lockKey !== null) {
+      if (this.inFlightKeys.has(lockKey)) {
+        const conflict = this.ledger.recordConcurrentConflict(
+          method,
+          path,
+          trimmedKey,
+          payload,
+          operationId,
+          null,
+        );
+        this.writeJson(
+          res,
+          conflict.responseStatus ?? 409,
+          conflict.responseBody ?? { error: "concurrent_idempotent_requests" },
+        );
+        return;
+      }
+      this.inFlightKeys.add(lockKey);
+      try {
+        await delay(route.inFlightDelayMs);
+      } finally {
+        this.inFlightKeys.delete(lockKey);
+      }
+      if (this.closed || req.socket.destroyed) {
+        return;
+      }
+    }
+
     const faultIndex = route.hitCount;
     route.hitCount += 1;
     const fault: FaultKind = route.faults[faultIndex] ?? "success";
 
-    const commitInput =
-      route.responseBody !== undefined
-        ? {
-            method,
-            path,
-            idempotencyKey,
-            operationId,
-            payload,
-            fault,
-            statusCode: route.statusCode,
-            failureStatusCode: route.failureStatusCode,
-            responseBody: route.responseBody,
-          }
-        : {
-            method,
-            path,
-            idempotencyKey,
-            operationId,
-            payload,
-            fault,
-            statusCode: route.statusCode,
-            failureStatusCode: route.failureStatusCode,
-          };
+    const commitInput = {
+      method,
+      path,
+      idempotencyKey,
+      operationId,
+      payload,
+      fault,
+      statusCode: route.statusCode,
+      failureStatusCode: route.failureStatusCode,
+      ...(route.idempotencyTtlMs !== undefined
+        ? { idempotencyTtlMs: route.idempotencyTtlMs }
+        : {}),
+      ...(route.responseBody !== undefined ? { responseBody: route.responseBody } : {}),
+    };
 
     const result = this.ledger.process(commitInput);
 
