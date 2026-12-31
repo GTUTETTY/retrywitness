@@ -74,6 +74,7 @@ export interface EffectRecord {
   readonly responseBody: Record<string, unknown>;
   readonly committedAt: string;
   readonly committedAtMs: number;
+  readonly ttlMs: number | null;
   readonly expiresAt: string | null;
   readonly expiresAtMs: number | null;
   readonly expiredPreviousEffectId: string | null;
@@ -91,6 +92,7 @@ export interface AttemptRecord {
   readonly outcome: AttemptOutcome;
   readonly effectId: string | null;
   readonly expiredPriorEffectId: string | null;
+  readonly expiredPriorTtlMs: number | null;
   readonly responseStatus: number | null;
   readonly timestamp: string;
   readonly timestampMs: number;

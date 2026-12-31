@@ -15,7 +15,7 @@ interface ScenarioResult {
 
 interface DemoReport {
   readonly tool: "retrywitness";
-  readonly version: "0.1.0";
+  readonly version: "0.1.1";
   readonly scenarios: readonly ScenarioResult[];
 }
 
@@ -24,110 +24,126 @@ async function runDemo(asJson: boolean): Promise<number> {
 
   // 1. Unsafe worker on normal execution (passes conventional tests!)
   {
-    await using w = await createWitness();
-    w.post("/charges", { idempotencyKey: "Idempotency-Key", fault: "success" });
-    await payBroken(w.url, { orderId: "order-101", amount: 4900 });
-    const snap = w.snapshot();
-    scenarios.push({
-      name: "Normal execution",
-      worker: "unsafe",
-      fault: "success",
-      attempts: snap.attempts.length,
-      effects: snap.effects.length,
-      passed: snap.effects.length === 1,
-      diagnosis: null,
-    });
+    const w = await createWitness();
+    try {
+      w.post("/charges", { idempotencyKey: "Idempotency-Key", fault: "success" });
+      await payBroken(w.url, { orderId: "order-101", amount: 4900 });
+      const snap = w.snapshot();
+      scenarios.push({
+        name: "Normal execution",
+        worker: "unsafe",
+        fault: "success",
+        attempts: snap.attempts.length,
+        effects: snap.effects.length,
+        passed: snap.effects.length === 1,
+        diagnosis: null,
+      });
+    } finally {
+      await w.close();
+    }
   }
 
   // 2. Unsafe worker on disconnect-after-commit (caught duplicate charge!)
   let brokenFailureMessage = "";
   {
-    await using w = await createWitness();
-    w.post("/charges", {
-      idempotencyKey: "Idempotency-Key",
-      fault: "disconnect-after-commit",
-    });
-    await payBroken(w.url, { orderId: "order-123", amount: 10000 });
-    const snap = w.snapshot();
-    let passed = true;
-    let diagnosis: string | null = null;
+    const w = await createWitness();
     try {
-      w.assertAttempts(2);
-      w.assertEffects(1);
-      w.assertStableKey();
-    } catch (err) {
-      passed = false;
-      if (err instanceof WitnessAssertionError) {
-        brokenFailureMessage = err.message;
-        const diagLine = err.message
-          .split("\n")
-          .find((l) => l.startsWith("Diagnosis: "));
-        diagnosis = diagLine ? diagLine.slice("Diagnosis: ".length) : err.message;
-      } else {
-        diagnosis = String(err);
+      w.post("/charges", {
+        idempotencyKey: "Idempotency-Key",
+        fault: "disconnect-after-commit",
+      });
+      await payBroken(w.url, { orderId: "order-123", amount: 10000 });
+      const snap = w.snapshot();
+      let passed = true;
+      let diagnosis: string | null = null;
+      try {
+        w.assertAttempts(2);
+        w.assertEffects(1);
+        w.assertStableKey();
+      } catch (err) {
+        passed = false;
+        if (err instanceof WitnessAssertionError) {
+          brokenFailureMessage = err.message;
+          const diagLine = err.message
+            .split("\n")
+            .find((l) => l.startsWith("Diagnosis: "));
+          diagnosis = diagLine ? diagLine.slice("Diagnosis: ".length) : err.message;
+        } else {
+          diagnosis = String(err);
+        }
       }
+      scenarios.push({
+        name: "Lost response after commit",
+        worker: "unsafe",
+        fault: "disconnect-after-commit",
+        attempts: snap.attempts.length,
+        effects: snap.effects.length,
+        passed,
+        diagnosis,
+      });
+    } finally {
+      await w.close();
     }
-    scenarios.push({
-      name: "Lost response after commit",
-      worker: "unsafe",
-      fault: "disconnect-after-commit",
-      attempts: snap.attempts.length,
-      effects: snap.effects.length,
-      passed,
-      diagnosis,
-    });
   }
 
   // 3. Safe worker on disconnect-after-commit (replays committed charge cleanly!)
   {
-    await using w = await createWitness();
-    w.post("/charges", {
-      idempotencyKey: "Idempotency-Key",
-      fault: "disconnect-after-commit",
-    });
-    await paySafe(w.url, { orderId: "order-123", amount: 10000 });
-    w.assertAttempts(2);
-    w.assertEffects(1);
-    w.assertStableKey();
-    const snap = w.snapshot();
-    scenarios.push({
-      name: "Lost response after commit",
-      worker: "safe",
-      fault: "disconnect-after-commit",
-      attempts: snap.attempts.length,
-      effects: snap.effects.length,
-      passed: true,
-      diagnosis: null,
-    });
+    const w = await createWitness();
+    try {
+      w.post("/charges", {
+        idempotencyKey: "Idempotency-Key",
+        fault: "disconnect-after-commit",
+      });
+      await paySafe(w.url, { orderId: "order-123", amount: 10000 });
+      w.assertAttempts(2);
+      w.assertEffects(1);
+      w.assertStableKey();
+      const snap = w.snapshot();
+      scenarios.push({
+        name: "Lost response after commit",
+        worker: "safe",
+        fault: "disconnect-after-commit",
+        attempts: snap.attempts.length,
+        effects: snap.effects.length,
+        passed: true,
+        diagnosis: null,
+      });
+    } finally {
+      await w.close();
+    }
   }
 
   // 4. Safe worker independence across two distinct orders (prevents constant-key bug!)
   {
-    await using w = await createWitness();
-    w.post("/charges", {
-      idempotencyKey: "Idempotency-Key",
-      faults: ["disconnect-after-commit", "success", "success"],
-    });
-    await paySafe(w.url, { orderId: "order-201", amount: 4900 });
-    await paySafe(w.url, { orderId: "order-202", amount: 4900 });
-    w.assertAttempts(3);
-    w.assertEffects(2);
-    w.assertOperationIdentities(["order-201", "order-201", "order-202"]);
-    const snap = w.snapshot();
-    scenarios.push({
-      name: "Two distinct orders + retry",
-      worker: "safe",
-      fault: "disconnect-after-commit,success,success",
-      attempts: snap.attempts.length,
-      effects: snap.effects.length,
-      passed: true,
-      diagnosis: null,
-    });
+    const w = await createWitness();
+    try {
+      w.post("/charges", {
+        idempotencyKey: "Idempotency-Key",
+        faults: ["disconnect-after-commit", "success", "success"],
+      });
+      await paySafe(w.url, { orderId: "order-201", amount: 4900 });
+      await paySafe(w.url, { orderId: "order-202", amount: 4900 });
+      w.assertAttempts(3);
+      w.assertEffects(2);
+      w.assertOperationIdentities(["order-201", "order-201", "order-202"]);
+      const snap = w.snapshot();
+      scenarios.push({
+        name: "Two distinct orders + retry",
+        worker: "safe",
+        fault: "disconnect-after-commit,success,success",
+        attempts: snap.attempts.length,
+        effects: snap.effects.length,
+        passed: true,
+        diagnosis: null,
+      });
+    } finally {
+      await w.close();
+    }
   }
 
   const report: DemoReport = {
     tool: "retrywitness",
-    version: "0.1.0",
+    version: "0.1.1",
     scenarios,
   };
 
@@ -137,7 +153,7 @@ async function runDemo(asJson: boolean): Promise<number> {
   }
 
   const lines = [
-    "RetryWitness v0.1.0 — Deterministic Retry Side-Effect Demo",
+    "RetryWitness v0.1.1 — Deterministic Retry Side-Effect Demo",
     "Local loopback HTTP server, zero external services.",
     "",
     "Scenario                         Worker   Attempts  Effects  Result",
@@ -191,7 +207,7 @@ async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
   if (args.includes("--version") || args.includes("-v")) {
-    process.stdout.write("0.1.0\n");
+    process.stdout.write("0.1.1\n");
     return 0;
   }
   const cmd = args[0];

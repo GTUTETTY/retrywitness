@@ -1,0 +1,35 @@
+name: Temporal Worker Lab
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "labs/temporal-worker/**"
+      - "src/**"
+  pull_request:
+    paths:
+      - "labs/temporal-worker/**"
+      - "src/**"
+  workflow_dispatch:
+
+jobs:
+  temporal-lab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build core retrywitness
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run real Temporal Worker integration lab
+        working-directory: labs/temporal-worker
+        run: |
+          npm install
+          npm run demo
+          npm test

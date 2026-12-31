@@ -1,6 +1,6 @@
 {
   "name": "retrywitness",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Deterministic testing for retry-induced duplicate side effects, provider TTL expiry, and HTTP 409 lock conflicts.",
   "author": "Timucin Ilmaz <timucinilmaz@gmail.com>",
   "license": "MIT",

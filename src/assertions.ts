@@ -11,11 +11,13 @@ export class WitnessAssertionError extends Error {
   }
 }
 
-function formatOutcome(attempt: AttemptRecord, ttlMs: number | null): string {
+function formatOutcome(attempt: AttemptRecord, fallbackTtlMs: number | null): string {
+  const effectiveTtlMs =
+    attempt.expiredPriorTtlMs !== null ? attempt.expiredPriorTtlMs : fallbackTtlMs;
   const expiryTag =
     attempt.expiredPriorEffectId !== null
-      ? ttlMs !== null
-        ? ` [prior key ${attempt.keyAlias ?? "?"} expired after ${formatDurationCompact(ttlMs)}; replaces ${attempt.expiredPriorEffectId}]`
+      ? effectiveTtlMs !== null
+        ? ` [prior key ${attempt.keyAlias ?? "?"} expired after ${formatDurationCompact(effectiveTtlMs)}; replaces ${attempt.expiredPriorEffectId}]`
         : ` [prior key ${attempt.keyAlias ?? "?"} expired; replaces ${attempt.expiredPriorEffectId}]`
       : "";
 
@@ -91,6 +93,15 @@ export function assertAttempts(snapshot: WitnessSnapshot, expected: number): voi
   }
 }
 
+function resolveExpiredTtlLabel(snapshot: WitnessSnapshot): string {
+  const firstExpired = snapshot.attempts.find((a) => a.expiredPriorEffectId !== null);
+  const ttlMs =
+    firstExpired !== undefined && firstExpired.expiredPriorTtlMs !== null
+      ? firstExpired.expiredPriorTtlMs
+      : snapshot.idempotencyTtlMs;
+  return ttlMs !== null ? ` (${formatDurationCompact(ttlMs)})` : "";
+}
+
 export function assertEffects(snapshot: WitnessSnapshot, expected: number): void {
   if (snapshot.attempts.length === 0 && expected > 0) {
     fail(
@@ -108,10 +119,7 @@ export function assertEffects(snapshot: WitnessSnapshot, expected: number): void
     let diagnosis: string;
     if (actual > expected) {
       if (snapshot.expiredRecommits > 0 && uniqueNonMissing.size <= expected) {
-        const ttlLabel =
-          snapshot.idempotencyTtlMs !== null
-            ? ` (${formatDurationCompact(snapshot.idempotencyTtlMs)})`
-            : "";
+        const ttlLabel = resolveExpiredTtlLabel(snapshot);
         diagnosis = `Retry arrived after the provider's idempotency retention window expired${ttlLabel}, committing a duplicate side effect even though the idempotency key was reused.`;
       } else if (snapshot.attempts.some((a) => !a.hasKey)) {
         diagnosis =
@@ -143,10 +151,7 @@ export function assertEffects(snapshot: WitnessSnapshot, expected: number): void
 
 export function assertNoExpiredRecommits(snapshot: WitnessSnapshot): void {
   if (snapshot.expiredRecommits > 0) {
-    const ttlLabel =
-      snapshot.idempotencyTtlMs !== null
-        ? ` (${formatDurationCompact(snapshot.idempotencyTtlMs)})`
-        : "";
+    const ttlLabel = resolveExpiredTtlLabel(snapshot);
     fail(
       `Detected ${snapshot.expiredRecommits} duplicate commit(s) after idempotency key expiry.`,
       `Your retry horizon exceeds the provider's idempotency retention window${ttlLabel}. Bound retry duration below TTL or verify completion via a read/reconcile endpoint before retrying.`,

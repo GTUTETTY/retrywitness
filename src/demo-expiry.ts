@@ -12,7 +12,7 @@ export interface ExpiryCaseResult {
 
 export interface ExpiryDemoReport {
   readonly tool: "retrywitness";
-  readonly version: "0.1.0";
+  readonly version: "0.1.1";
   readonly scenario: "expiry";
   readonly profile: "resend-email@2026-12";
   readonly ttlHours: 24;
@@ -75,59 +75,63 @@ export async function runExpiryDemo(): Promise<ExpiryDemoReport> {
   let failureDiagnostic = "";
 
   for (const spec of specs) {
-    await using witness = await createWitness({
+    const witness = await createWitness({
       profile: "resend-email",
       clock: "manual",
     });
 
-    witness.post("/emails", {
-      fault: "disconnect-after-commit",
-    });
-
-    // Attempt 1 commits the email, then the TCP connection drops before the HTTP 200 arrives.
-    await sendWelcomeEmailOnce(witness.url, "user-123");
-
-    // Advance virtual clock deterministically (no sleeping).
-    witness.clock.advance(spec.advance);
-
-    // Attempt 2 retries with the exact same Idempotency-Key and exact same payload.
-    await sendWelcomeEmailOnce(witness.url, "user-123");
-
-    const snap = witness.snapshot();
-    let passed = true;
-    let diagnosis: string | null = null;
-
     try {
-      witness.assertAttempts(2);
-      witness.assertStableKey();
-      witness.assertEffects(1);
-    } catch (err) {
-      passed = false;
-      if (err instanceof WitnessAssertionError) {
-        failureDiagnostic = err.message;
-        const diagLine = err.message
-          .split("\n")
-          .find((l) => l.startsWith("Diagnosis: "));
-        diagnosis = diagLine ? diagLine.slice("Diagnosis: ".length) : err.message;
-      } else {
-        diagnosis = String(err);
-      }
-    }
+      witness.post("/emails", {
+        fault: "disconnect-after-commit",
+      });
 
-    cases.push({
-      label: spec.label,
-      retryAfter: spec.retryAfter,
-      retryAfterMs: spec.retryAfterMs,
-      attempts: snap.attempts.length,
-      effects: snap.effects.length,
-      passed,
-      diagnosis,
-    });
+      // Attempt 1 commits the email, then the TCP connection drops before the HTTP 200 arrives.
+      await sendWelcomeEmailOnce(witness.url, "user-123");
+
+      // Advance virtual clock deterministically (no sleeping).
+      witness.clock.advance(spec.advance);
+
+      // Attempt 2 retries with the exact same Idempotency-Key and exact same payload.
+      await sendWelcomeEmailOnce(witness.url, "user-123");
+
+      const snap = witness.snapshot();
+      let passed = true;
+      let diagnosis: string | null = null;
+
+      try {
+        witness.assertAttempts(2);
+        witness.assertStableKey();
+        witness.assertEffects(1);
+      } catch (err) {
+        passed = false;
+        if (err instanceof WitnessAssertionError) {
+          failureDiagnostic = err.message;
+          const diagLine = err.message
+            .split("\n")
+            .find((l) => l.startsWith("Diagnosis: "));
+          diagnosis = diagLine ? diagLine.slice("Diagnosis: ".length) : err.message;
+        } else {
+          diagnosis = String(err);
+        }
+      }
+
+      cases.push({
+        label: spec.label,
+        retryAfter: spec.retryAfter,
+        retryAfterMs: spec.retryAfterMs,
+        attempts: snap.attempts.length,
+        effects: snap.effects.length,
+        passed,
+        diagnosis,
+      });
+    } finally {
+      await witness.close();
+    }
   }
 
   return {
     tool: "retrywitness",
-    version: "0.1.0",
+    version: "0.1.1",
     scenario: "expiry",
     profile: "resend-email@2026-12",
     ttlHours: 24,
@@ -138,7 +142,7 @@ export async function runExpiryDemo(): Promise<ExpiryDemoReport> {
 
 export function formatExpiryDemo(report: ExpiryDemoReport): string {
   const lines = [
-    "RetryWitness v0.1.0 — Idempotency TTL Expiry Demo (profile: resend-email, 24h TTL)",
+    "RetryWitness v0.1.1 — Idempotency TTL Expiry Demo (profile: resend-email, 24h TTL)",
     "Local loopback HTTP server + manual virtual clock, zero sleeps.",
     "",
     "Same logical operation. Same idempotency key. Same payload.",

@@ -112,6 +112,7 @@ A handler that accidentally reuses a constant key across separate orders still p
 - **`examples/resend-email/send-email.ts`** — Resend-compatible client distinguishing retryable `409 concurrent_idempotent_requests` from fatal `409 invalid_idempotent_request`.
 - **`examples/ai-agent-tool/tool-call.ts`** — Preventing duplicate external tickets/actions when an AI agent retries a tool call using a deterministic `(conversationId, toolCallId)` key.
 - **`examples/temporal-activity/activity.ts`** — Verifying Temporal Activity retry safety with a `workflowId:runId:activityId` key (never keyed by `attempt`).
+- **`labs/temporal-worker/`** — Isolated integration workspace running a real Temporal local test server, real Temporal Worker, and real Activity retries against `RetryWitness` (catching both per-attempt key bugs and cross-workflow-run key bugs while keeping the core package zero-dependency).
 
 ## Measured Local Benchmark (`npm run bench`)
 

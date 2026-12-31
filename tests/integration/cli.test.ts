@@ -9,7 +9,7 @@ const CLI_PATH = resolve(import.meta.dirname, "../../dist/cli.js");
 describe("retrywitness CLI", () => {
   it("runs `demo` and prints both the caught duplicate failure and the safe pass", async () => {
     const { stdout } = await execFileAsync(process.execPath, [CLI_PATH, "demo"]);
-    expect(stdout).toContain("RetryWitness v0.1.0");
+    expect(stdout).toContain("RetryWitness v0.1.1");
     expect(stdout).toContain("FAIL (duplicate!)");
     expect(stdout).toContain("Lost response after commit");
     expect(stdout).toContain("Two distinct orders + retry");

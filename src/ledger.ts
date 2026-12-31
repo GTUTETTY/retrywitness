@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { WitnessClock } from "./clock.js";
+import { MAX_EPOCH_MS, WitnessClock } from "./clock.js";
 import {
   GENERIC_PROFILE_DEFAULTS,
   type ProviderErrorSpec,
@@ -79,6 +79,31 @@ function indexToAlias(index: number): string {
   return out;
 }
 
+function normalizeRawKey(raw: string | null): string | null {
+  if (raw === null) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
+function deepCloneRecord(obj: Record<string, unknown>): Record<string, unknown> {
+  return structuredClone(obj);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  Object.freeze(value);
+  for (const v of Object.values(value as Record<string, unknown>)) {
+    if (v !== null && typeof v === "object" && !Object.isFrozen(v)) {
+      deepFreeze(v);
+    }
+  }
+  return value;
+}
+
 export function validateTtlMs(ttlMs: number | null | undefined): number | null {
   if (ttlMs === undefined || ttlMs === null) {
     return null;
@@ -98,8 +123,8 @@ export function validateTtlMs(ttlMs: number | null | undefined): number | null {
  * - Atomic lookup-and-commit per `(method, path, idempotencyKey)`
  * - Deterministic TTL expiration semantics driven by WitnessClock
  * - Payload conflict (409) & concurrent in-flight conflict (409) detection
+ * - Deep-cloned immutable response bodies & snapshots
  * - Redaction-safe key aliasing (raw idempotency keys never appear in reports)
- * - Immutable snapshots for post-run assertions
  */
 export class EffectLedger {
   private readonly clock: WitnessClock;
@@ -141,6 +166,14 @@ export class EffectLedger {
     return this.profile?.maxKeyLength ?? GENERIC_PROFILE_DEFAULTS.maxKeyLength;
   }
 
+  public validateIdempotencyKey(idempotencyKey: string | null): ProviderErrorSpec | null {
+    const rawKey = normalizeRawKey(idempotencyKey);
+    if (this.maxKeyLength !== null && rawKey !== null && rawKey.length > this.maxKeyLength) {
+      return this.invalidKeyError;
+    }
+    return null;
+  }
+
   private aliasFor(rawKey: string | null): string | null {
     if (rawKey === null) {
       return null;
@@ -162,18 +195,20 @@ export class EffectLedger {
     operationId: string | null = null,
   ): AttemptRecord {
     const nowMs = this.clock.nowMs();
+    const rawKey = normalizeRawKey(idempotencyKey);
     const attempt: AttemptRecord = {
       attemptNumber: this.attempts.length + 1,
       method,
       path,
       operationId,
-      keyAlias: this.aliasFor(idempotencyKey),
-      hasKey: idempotencyKey !== null,
+      keyAlias: this.aliasFor(rawKey),
+      hasKey: rawKey !== null,
       payloadHash: null,
       fault: null,
       outcome: "invalid-request",
       effectId: null,
       expiredPriorEffectId: null,
+      expiredPriorTtlMs: null,
       responseStatus: statusCode,
       timestamp: new Date(nowMs).toISOString(),
       timestampMs: nowMs,
@@ -192,10 +227,7 @@ export class EffectLedger {
   ): LedgerCommitResult {
     const nowMs = this.clock.nowMs();
     const nowIso = new Date(nowMs).toISOString();
-    const rawKey =
-      idempotencyKey !== null && idempotencyKey.trim() !== ""
-        ? idempotencyKey.trim()
-        : null;
+    const rawKey = normalizeRawKey(idempotencyKey);
     const errSpec = this.concurrentConflictError;
     this.concurrentConflicts += 1;
 
@@ -211,6 +243,7 @@ export class EffectLedger {
       outcome: "concurrent-conflict",
       effectId: null,
       expiredPriorEffectId: null,
+      expiredPriorTtlMs: null,
       responseStatus: errSpec.statusCode,
       timestamp: nowIso,
       timestampMs: nowMs,
@@ -222,35 +255,32 @@ export class EffectLedger {
       effect: null,
       outcome: "concurrent-conflict",
       responseStatus: errSpec.statusCode,
-      responseBody: { ...errSpec.body },
+      responseBody: deepCloneRecord(errSpec.body),
     };
   }
 
   public process(input: LedgerCommitInput): LedgerCommitResult {
     const nowMs = this.clock.nowMs();
     const nowIso = new Date(nowMs).toISOString();
-    const rawKey =
-      input.idempotencyKey !== null && input.idempotencyKey.trim() !== ""
-        ? input.idempotencyKey.trim()
-        : null;
+    const rawKey = normalizeRawKey(input.idempotencyKey);
     const operationId = input.operationId ?? null;
 
     // 0. Provider key-length validation (e.g. Resend <= 256 chars)
-    if (this.maxKeyLength !== null && rawKey !== null && rawKey.length > this.maxKeyLength) {
-      const errSpec = this.invalidKeyError;
+    const keyErr = this.validateIdempotencyKey(rawKey);
+    if (keyErr !== null) {
       const attempt = this.recordInvalidRequest(
         input.method,
         input.path,
         rawKey,
-        errSpec.statusCode,
+        keyErr.statusCode,
         operationId,
       );
       return {
         attempt,
         effect: null,
         outcome: "invalid-request",
-        responseStatus: errSpec.statusCode,
-        responseBody: { ...errSpec.body },
+        responseStatus: keyErr.statusCode,
+        responseBody: deepCloneRecord(keyErr.body),
       };
     }
 
@@ -284,6 +314,7 @@ export class EffectLedger {
         outcome: "failed-before-commit",
         effectId: null,
         expiredPriorEffectId: null,
+        expiredPriorTtlMs: null,
         responseStatus: input.failureStatusCode,
         timestamp: nowIso,
         timestampMs: nowMs,
@@ -305,6 +336,7 @@ export class EffectLedger {
       compositeKey !== null ? this.effectsByKey.get(compositeKey) : undefined;
 
     let expiredPriorEffectId: string | null = null;
+    let expiredPriorTtlMs: number | null = null;
     let existing = existingRaw;
 
     if (
@@ -314,6 +346,7 @@ export class EffectLedger {
     ) {
       // Retention window has elapsed: provider no longer deduplicates this key.
       expiredPriorEffectId = existingRaw.id;
+      expiredPriorTtlMs = existingRaw.ttlMs;
       existing = undefined;
     }
 
@@ -333,6 +366,7 @@ export class EffectLedger {
           outcome: "conflict",
           effectId: existing.id,
           expiredPriorEffectId: null,
+          expiredPriorTtlMs: null,
           responseStatus: errSpec.statusCode,
           timestamp: nowIso,
           timestampMs: nowMs,
@@ -343,7 +377,7 @@ export class EffectLedger {
           effect: existing,
           outcome: "conflict",
           responseStatus: errSpec.statusCode,
-          responseBody: { ...errSpec.body },
+          responseBody: deepCloneRecord(errSpec.body),
         };
       }
 
@@ -366,6 +400,7 @@ export class EffectLedger {
         outcome,
         effectId: existing.id,
         expiredPriorEffectId: null,
+        expiredPriorTtlMs: null,
         responseStatus: isDisconnect ? null : existing.responseStatus,
         timestamp: nowIso,
         timestampMs: nowMs,
@@ -376,7 +411,7 @@ export class EffectLedger {
         effect: existing,
         outcome,
         responseStatus: isDisconnect ? null : existing.responseStatus,
-        responseBody: isDisconnect ? null : { ...existing.responseBody },
+        responseBody: isDisconnect ? null : deepCloneRecord(existing.responseBody),
       };
     }
 
@@ -385,7 +420,9 @@ export class EffectLedger {
       input.idempotencyTtlMs !== undefined
         ? validateTtlMs(input.idempotencyTtlMs)
         : this.defaultTtlMs;
-    const expiresAtMs = effectiveTtlMs !== null ? nowMs + effectiveTtlMs : null;
+    const rawExpiresAtMs = effectiveTtlMs !== null ? nowMs + effectiveTtlMs : null;
+    const expiresAtMs =
+      rawExpiresAtMs !== null ? Math.min(rawExpiresAtMs, MAX_EPOCH_MS) : null;
     const expiresAt = expiresAtMs !== null ? new Date(expiresAtMs).toISOString() : null;
 
     if (expiredPriorEffectId !== null) {
@@ -406,23 +443,25 @@ export class EffectLedger {
       responseBody: {},
       committedAt: nowIso,
       committedAtMs: nowMs,
+      ttlMs: effectiveTtlMs,
       expiresAt,
       expiresAtMs,
       expiredPreviousEffectId: expiredPriorEffectId,
     };
 
-    const resolvedBody: Record<string, unknown> =
+    const rawResolvedBody: Record<string, unknown> =
       typeof input.responseBody === "function"
         ? input.responseBody(baseEffect)
         : input.responseBody !== undefined
-          ? { ...input.responseBody }
+          ? input.responseBody
           : this.profile !== null
             ? this.profile.buildResponseBody(baseEffect)
             : { id: effectId, status: "committed" };
 
+    const storedBody = deepFreeze(deepCloneRecord(rawResolvedBody));
     const effect: EffectRecord = Object.freeze({
       ...baseEffect,
-      responseBody: Object.freeze({ ...resolvedBody }),
+      responseBody: storedBody,
     });
 
     this.effects.push(effect);
@@ -449,6 +488,7 @@ export class EffectLedger {
       outcome,
       effectId: effect.id,
       expiredPriorEffectId,
+      expiredPriorTtlMs,
       responseStatus: isDisconnect ? null : input.statusCode,
       timestamp: nowIso,
       timestampMs: nowMs,
@@ -460,7 +500,7 @@ export class EffectLedger {
       effect,
       outcome,
       responseStatus: isDisconnect ? null : input.statusCode,
-      responseBody: isDisconnect ? null : { ...resolvedBody },
+      responseBody: isDisconnect ? null : deepCloneRecord(storedBody),
     };
   }
 
@@ -471,7 +511,14 @@ export class EffectLedger {
       startedAtMs: this.clock.initialMs,
       idempotencyTtlMs: this.defaultTtlMs,
       attempts: Object.freeze(this.attempts.map((a) => Object.freeze({ ...a }))),
-      effects: Object.freeze(this.effects.map((e) => Object.freeze({ ...e }))),
+      effects: Object.freeze(
+        this.effects.map((e) =>
+          Object.freeze({
+            ...e,
+            responseBody: deepFreeze(deepCloneRecord(e.responseBody)),
+          }),
+        ),
+      ),
       conflicts: this.conflicts,
       concurrentConflicts: this.concurrentConflicts,
       disconnects: this.disconnects,

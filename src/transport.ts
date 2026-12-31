@@ -149,6 +149,19 @@ export class WitnessTransport {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      await this.handleRequestInner(req, res);
+    } catch (err) {
+      if (!res.destroyed && !res.writableEnded) {
+        this.writeJson(res, 500, {
+          error: "witness_internal_error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
+  private async handleRequestInner(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? "GET").toUpperCase();
     const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     const path = parsedUrl.pathname;
@@ -207,6 +220,15 @@ export class WitnessTransport {
       idempotencyKey !== null && idempotencyKey.trim() !== ""
         ? idempotencyKey.trim()
         : null;
+
+    // Validate provider key constraints (e.g. <=256 chars) BEFORE acquiring in-flight lock
+    const keyErr = this.ledger.validateIdempotencyKey(trimmedKey);
+    if (keyErr !== null) {
+      this.ledger.recordInvalidRequest(method, path, trimmedKey, keyErr.statusCode, operationId);
+      this.writeJson(res, keyErr.statusCode, { ...keyErr.body });
+      return;
+    }
+
     const lockKey = trimmedKey !== null ? `${method}\0${path}\0${trimmedKey}` : null;
 
     if (route.inFlightDelayMs > 0 && lockKey !== null) {

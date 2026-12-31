@@ -2,6 +2,21 @@
 
 All notable changes to `retrywitness` are documented here.
 
+## [0.1.1] - 2026-12-31
+
+### Added
+- Isolated real Temporal Worker integration lab (`labs/temporal-worker/`) proving both per-attempt duplicate charges and cross-workflow-run duplicate charges against a live local Temporal Server + Worker while keeping `retrywitness` zero-dependency.
+- GitHub Actions workflow (`labs-temporal.yml`) verifying the real Temporal Worker lab on Linux CI.
+
+### Fixed
+- **Node 20.0–20.3 CLI compatibility:** Replaced `await using` inside `src/cli.ts` and `src/demo-expiry.ts` with explicit `try / finally { await witness.close(); }` so the CLI never requires runtime `Symbol.asyncDispose` on older Node 20 patch versions.
+- **Per-route TTL diagnostics:** Recorded per-effect `ttlMs` and per-attempt `expiredPriorTtlMs` so routes overriding the witness/profile TTL (e.g. `idempotencyTtlMs: 0`) report their exact window (`0ms`) instead of the profile default (`24h`).
+- **Pre-lock key validation:** Validated provider key length constraints (`<= 256` chars in `resend-email`) before acquiring `inFlightKeys` locks so concurrent oversized keys consistently return `400 invalid_idempotency_key` instead of `409`.
+- **Snapshot & responseBody immutability:** Deep-cloned and deep-froze stored `responseBody` payloads so mutating a snapshot cannot corrupt future replays.
+- **Monotonic clock & Date bounds:** Enforced monotonic `WitnessClock.set()` and `MAX_EPOCH_MS` bounds (`8_640_000_000_000_000`) to prevent `Invalid time value` errors.
+- **Empty key normalization & error boundary:** Normalized whitespace-only `Idempotency-Key` headers to `hasKey: false` on invalid requests, and caught synchronous callback exceptions in `WitnessTransport` cleanly with HTTP `500`.
+- **Test isolation:** Added `vitest.config.ts` excluding `labs/**` from core test runs.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
