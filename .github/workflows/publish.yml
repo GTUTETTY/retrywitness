@@ -21,9 +21,10 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
+      - run: npm --version
       - run: npm ci
       - run: npm run check
       - run: npm pack --dry-run
@@ -34,8 +35,10 @@ jobs:
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             npm publish --dry-run --access public
-          elif [ -n "$NODE_AUTH_TOKEN" ]; then
-            npm publish --provenance --access public
           else
+            if [ -z "$NODE_AUTH_TOKEN" ]; then
+              unset NODE_AUTH_TOKEN
+              rm -f "$NPM_CONFIG_USERCONFIG"
+            fi
             npm publish --provenance --access public
           fi
