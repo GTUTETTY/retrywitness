@@ -1,40 +1,70 @@
-# RetryWitness
+# retrywitness
 
-**Catch duplicate side effects caused by retries — including after idempotency keys expire.**
+Local HTTP test harness for catching duplicate side effects from retries in TypeScript and Node.js.
 
-Test what happens when an API commits your request, then the connection drops before your application receives the response, or when a delayed retry / DLQ replay arrives after the provider's deduplication window expires.
+It starts a loopback `node:http` server on an ephemeral port, tracks committed effects in an in-memory ledger keyed by `(method, path, Idempotency-Key)`, and injects deterministic faults such as dropping the TCP socket after a write commits, returning HTTP `409` lock conflicts, or expiring idempotency keys using a manual virtual clock.
 
-- Real local HTTP server (`node:http`), zero runtime dependencies
-- Deterministic fault sequences (`fail-before-commit`, `disconnect-after-commit`, `concurrent-conflict`, `success`)
-- Manual virtual clock (`witness.clock.advance({ hours: 25 })`) and provider profiles (starting with `resend-email`: 24h TTL, `409 invalid_idempotent_request`, `409 concurrent_idempotent_requests`, 256-char key limit)
-- Independent effect ledger with payload-conflict detection and redacted key aliases
-- Verifies retry stability, TTL safety, and multi-operation key independence
-- Works locally and in CI with no Docker, no external services, and no API keys
+No Docker, no live API keys, and zero runtime dependencies.
 
-## Try It in 10 Seconds
+## Install
+
+```bash
+npm install -D retrywitness
+```
+
+Requires Node.js 20+.
+
+## Quick example
+
+```ts
+import { test } from "vitest";
+import { createWitness } from "retrywitness";
+import { paySafe } from "./examples/checkout/checkout.js";
+
+test("checkout does not double-charge after a dropped response", async () => {
+  const witness = await createWitness();
+  try {
+    witness.post("/charges", {
+      idempotencyKey: "Idempotency-Key",
+      fault: "disconnect-after-commit",
+    });
+
+    await paySafe(witness.url, { orderId: "order-123", amount: 100 });
+
+    witness.assertAttempts(2);
+    witness.assertEffects(1);
+    witness.assertStableKey();
+  } finally {
+    await witness.close();
+  }
+});
+```
+
+On Node 20.4+, `await using witness = await createWitness()` also works.
+
+## CLI demos
 
 ```bash
 npx retrywitness demo
 npx retrywitness demo expiry
 ```
 
-```text
-RetryWitness v0.1.0 — Idempotency TTL Expiry Demo (profile: resend-email, 24h TTL)
-Local loopback HTTP server + manual virtual clock, zero sleeps.
+`demo expiry` runs a local loopback test with the `resend-email` profile (24h key retention) and a manual virtual clock:
 
-Same logical operation. Same idempotency key. Same payload.
+```text
+retrywitness 0.1.1 - idempotency TTL expiry demo (profile: resend-email, 24h TTL)
 
 Retry Delay              Attempts  Emails  Result
 -------------------------------------------------------------------
 Retry after  1 second    2         1 email  PASS
 Retry after 23 hours     2         1 email  PASS
-Retry after 25 hours     2         2 emails FAIL (TTL expired!)
+Retry after 25 hours     2         2 emails FAIL (TTL expired)
 
-Captured failure diagnostic (25h retry):
+25h retry diagnostic:
 -------------------------------------------------------------------
 Expected 1 committed effect(s), received 2.
 
-  Attempt 1  POST /emails  key=A  t=+0s
+  Attempt 1  POST /emails  key=A  t=+0ms
              Effect committed (eff_001) -> Connection closed before response
 
   Attempt 2  POST /emails  key=A  t=+25h
@@ -44,88 +74,59 @@ Diagnosis: Retry arrived after the provider's idempotency retention window expir
 
 Key sequence: A -> A
 -------------------------------------------------------------------
-Fix: cap retry/DLQ replay horizon below the provider's 24h TTL, or reconcile before retrying.
 ```
 
-Pass `--json` (`npx retrywitness demo --json` or `npx retrywitness demo expiry --json`) for machine-readable output.
+Pass `--json` to either command for JSON output.
 
-## Quick SDK Examples
+## Virtual clock and provider profiles
 
-```bash
-npm install -D retrywitness
-```
-
-### 1. Lost Response After Commit
+Provider idempotency stores expire. With `clock: "manual"` and `profile: "resend-email"`, you can test 24-hour key retention, 256-character key limits, and both Resend `409` responses (`concurrent_idempotent_requests` vs `invalid_idempotent_request`) without sleeping:
 
 ```ts
-import { test } from "vitest";
-import { createWitness } from "retrywitness";
-import { paySafe } from "./examples/checkout/checkout.js";
-
-test("checkout survives a lost payment response", async () => {
-  await using witness = await createWitness();
-
-  witness.post("/charges", {
-    idempotencyKey: "Idempotency-Key",
-    fault: "disconnect-after-commit",
-  });
-
-  await paySafe(witness.url, { orderId: "order-123", amount: 100 });
-
-  witness.assertAttempts(2);
-  witness.assertEffects(1);
-  witness.assertStableKey();
+const witness = await createWitness({
+  profile: "resend-email",
+  clock: "manual",
 });
+
+witness.post("/emails", { fault: "disconnect-after-commit" });
+
+await sendWelcomeEmail(witness.url, "user-123"); // commits eff_001, closes socket
+witness.clock.advance({ hours: 25 });
+await sendWelcomeEmail(witness.url, "user-123"); // same key, past 24h -> commits eff_002
+
+witness.assertStableKey();          // passes (key was A -> A)
+witness.assertNoExpiredRecommits(); // throws with TTL details
+witness.assertEffects(1);           // throws: expected 1, got 2
 ```
 
-### 2. Provider Retention Window (Virtual Clock + `resend-email` Profile)
+To test concurrent in-flight `409` lock collisions against real overlapping HTTP requests, set `inFlightDelayMs` on the route or inject `"concurrent-conflict"` in `faults`.
 
-```ts
-import { test } from "vitest";
-import { createWitness } from "retrywitness";
+## Checking key independence
 
-test("detects duplicate email when a retry exceeds Resend's 24h retention window", async () => {
-  await using witness = await createWitness({
-    profile: "resend-email",
-    clock: "manual",
-  });
+Counting effects alone misses bugs where a handler hardcodes or leaks the same idempotency key across two different orders. `witness.assertOperationIdentities(["order-101", "order-101", "order-102"])` checks both sides: retries of the same operation must send the same key, and distinct operations must send distinct keys.
 
-  witness.post("/emails", { fault: "disconnect-after-commit" });
+Raw idempotency keys are redacted to short aliases (`A`, `B`, `C`) in error messages and snapshots.
 
-  await sendWelcomeEmail(witness.url, "user-123"); // commits eff_001, then drops TCP
-  witness.clock.advance({ hours: 25 });            // deterministic virtual time, zero sleep
-  await sendWelcomeEmail(witness.url, "user-123"); // same key, past 24h -> eff_002
+## Examples
 
-  witness.assertStableKey();           // passes (key was A -> A)
-  witness.assertNoExpiredRecommits();  // fails with exact TTL diagnostic
-  witness.assertEffects(1);            // fails: expected 1, received 2
-});
-```
+- `examples/checkout/checkout.ts`: broken vs safe retry loop under `disconnect-after-commit`.
+- `examples/resend-email/send-email.ts`: branching on retryable `409 concurrent_idempotent_requests` vs fatal `409 invalid_idempotent_request`.
+- `examples/incident-alert/alert-dispatch.ts`: deduplicating on-call alert pages across retries while keeping failing and recovery transitions separate.
+- `examples/billing-webhook/usage-event.ts`: handling concurrent duplicate usage-event deliveries with `inFlightDelayMs` and `409` backoff.
+- `examples/ai-agent-tool/tool-call.ts`: scoping tool-call keys to `(conversationId, toolCallId)`.
+- `examples/temporal-activity/activity.ts`: unit-testing an Activity handler with a `workflowId:runId:activityId` key.
+- `labs/temporal-worker/`: separate workspace (not bundled in the npm package) that runs a real local Temporal Server, Temporal Worker, and Activity retries against `retrywitness`, showing both per-attempt and cross-workflow-run duplicate charges.
 
-## Why Effect Counting Alone Is Not Enough
+## Benchmarks
 
-A handler that accidentally reuses a constant key across separate orders still produces 1 effect on a single-order test while silently dropping a second customer's order. Use `witness.assertOperationIdentities(["order-101", "order-101", "order-102"])` to verify both retry stability and distinctness across independent operations.
+Run `npm run bench` locally. On Node `v24.19.0` (`win32 x64`):
 
-## Included Real-World Examples
+- 10,000 ledger commit/replay ops: ~110 ms
+- 50 witness create/close loopback cycles: ~53-90 ms
+- 100 concurrent HTTP requests on one key: ~176-244 ms (`100` HTTP `201`, `1` committed effect)
 
-- **`examples/checkout/checkout.ts`** — Broken vs. safe payment retry loop under `disconnect-after-commit`.
-- **`examples/resend-email/send-email.ts`** — Resend-compatible client distinguishing retryable `409 concurrent_idempotent_requests` from fatal `409 invalid_idempotent_request`.
-- **`examples/incident-alert/alert-dispatch.ts`** — Preventing duplicate on-call pages when an alerting webhook times out after committing while preserving distinct incident/recovery transitions.
-- **`examples/billing-webhook/usage-event.ts`** — Reconciling concurrent duplicate metered-billing / entitlement webhook deliveries via `inFlightDelayMs` (`409` lock backoff) to exactly 1 billed effect.
-- **`examples/ai-agent-tool/tool-call.ts`** — Preventing duplicate external tickets/actions when an AI agent retries a tool call using a deterministic `(conversationId, toolCallId)` key.
-- **`examples/temporal-activity/activity.ts`** — Verifying Temporal Activity retry safety with a `workflowId:runId:activityId` key (never keyed by `attempt`).
-- **`labs/temporal-worker/`** — Isolated integration workspace running a real Temporal local test server, real Temporal Worker, and real Activity retries against `RetryWitness` (catching both per-attempt key bugs and cross-workflow-run key bugs while keeping the core package zero-dependency).
+## Scope
 
-## Measured Local Benchmark (`npm run bench`)
+`retrywitness` checks your client's retry loop and key handling against a local HTTP model. Versioned profiles such as `resend-email@2026-12` reflect documented API rules for local tests; they do not claim full parity with live third-party services or prove end-to-end exactly-once execution across external databases.
 
-Run `npm run bench` to reproduce on your machine. Measured on Node `v24.19.0` (`win32 x64`, 12 vCPUs):
-
-- **In-memory ledger (10,000 commit/replay ops):** `95.8 ms` (`104,350 ops/s`)
-- **Witness create + close (50 loopback cycles):** `91.9 ms` (`1.84 ms/cycle`)
-- **100 concurrent HTTP requests sharing 1 key:** `221.0 ms` (`100` HTTP `201`, `1` committed effect)
-
-## Guarantees and Limitations
-
-RetryWitness verifies your application's retry and idempotency behavior against a controlled, deterministic downstream HTTP model. Versioned provider profiles (such as `resend-email@2026-12`) encode documented retention windows and `409` error contracts for local testing; they do not claim 100% parity with live third-party services or prove end-to-end exactly-once semantics in production.
-
-See [docs/architecture.md](docs/architecture.md), [docs/failure-modes.md](docs/failure-modes.md), and [CHANGELOG.md](CHANGELOG.md).
+More details in [docs/architecture.md](docs/architecture.md), [docs/failure-modes.md](docs/failure-modes.md), and [CHANGELOG.md](CHANGELOG.md).

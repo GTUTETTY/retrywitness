@@ -9,8 +9,8 @@ const CLI_PATH = resolve(import.meta.dirname, "../../dist/cli.js");
 describe("retrywitness CLI", () => {
   it("runs `demo` and prints both the caught duplicate failure and the safe pass", async () => {
     const { stdout } = await execFileAsync(process.execPath, [CLI_PATH, "demo"]);
-    expect(stdout).toContain("RetryWitness v0.1.1");
-    expect(stdout).toContain("FAIL (duplicate!)");
+    expect(stdout).toContain("retrywitness 0.1.1");
+    expect(stdout).toContain("FAIL (duplicate)");
     expect(stdout).toContain("Lost response after commit");
     expect(stdout).toContain("Two distinct orders + retry");
     expect(stdout).toContain("Expected 1 committed effect(s), received 2.");
@@ -38,7 +38,7 @@ describe("retrywitness CLI", () => {
     expect(stdout).toContain("Retry after  1 second");
     expect(stdout).toContain("Retry after 23 hours");
     expect(stdout).toContain("Retry after 25 hours");
-    expect(stdout).toContain("FAIL (TTL expired!)");
+    expect(stdout).toContain("FAIL (TTL expired)");
     expect(stdout).toContain("retention window expired");
   });
 

@@ -142,10 +142,7 @@ export async function runExpiryDemo(): Promise<ExpiryDemoReport> {
 
 export function formatExpiryDemo(report: ExpiryDemoReport): string {
   const lines = [
-    "RetryWitness v0.1.1 — Idempotency TTL Expiry Demo (profile: resend-email, 24h TTL)",
-    "Local loopback HTTP server + manual virtual clock, zero sleeps.",
-    "",
-    "Same logical operation. Same idempotency key. Same payload.",
+    "retrywitness 0.1.1 - idempotency TTL expiry demo (profile: resend-email, 24h TTL)",
     "",
     "Retry Delay              Attempts  Emails  Result",
     "-------------------------------------------------------------------",
@@ -153,11 +150,11 @@ export function formatExpiryDemo(report: ExpiryDemoReport): string {
       const colLabel = c.label.padEnd(24);
       const colAtt = String(c.attempts).padEnd(9);
       const colEff = `${c.effects} ${c.effects === 1 ? "email" : "emails"}`.padEnd(8);
-      const resLabel = c.passed ? "PASS" : "FAIL (TTL expired!)";
+      const resLabel = c.passed ? "PASS" : "FAIL (TTL expired)";
       return `${colLabel} ${colAtt} ${colEff} ${resLabel}`;
     }),
     "",
-    "Captured failure diagnostic (25h retry):",
+    "25h retry diagnostic:",
     "-------------------------------------------------------------------",
     report.failureDiagnostic,
     "-------------------------------------------------------------------",

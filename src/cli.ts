@@ -153,8 +153,7 @@ async function runDemo(asJson: boolean): Promise<number> {
   }
 
   const lines = [
-    "RetryWitness v0.1.1 — Deterministic Retry Side-Effect Demo",
-    "Local loopback HTTP server, zero external services.",
+    "retrywitness 0.1.1 - retry side-effect demo (local loopback HTTP)",
     "",
     "Scenario                         Worker   Attempts  Effects  Result",
     "-------------------------------------------------------------------",
@@ -163,11 +162,11 @@ async function runDemo(asJson: boolean): Promise<number> {
       const colWorker = s.worker.padEnd(8);
       const colAtt = String(s.attempts).padEnd(9);
       const colEff = String(s.effects).padEnd(8);
-      const resLabel = s.passed ? "PASS" : "FAIL (duplicate!)";
+      const resLabel = s.passed ? "PASS" : "FAIL (duplicate)";
       return `${colName} ${colWorker} ${colAtt} ${colEff} ${resLabel}`;
     }),
     "",
-    "Captured failure diagnostic (unsafe worker):",
+    "Unsafe worker diagnostic:",
     "-------------------------------------------------------------------",
     brokenFailureMessage,
     "-------------------------------------------------------------------",
@@ -189,11 +188,11 @@ async function runExpiry(asJson: boolean): Promise<number> {
 
 function printHelp(): void {
   const help = [
-    "retrywitness — deterministic testing for retry-induced duplicate side effects",
+    "retrywitness - local HTTP test harness for retry-induced duplicate side effects",
     "",
     "Usage:",
-    "  retrywitness demo [--json]         Run broken vs safe checkout retry demo locally",
-    "  retrywitness demo expiry [--json]  Run Resend 24h idempotency TTL expiry demo (virtual clock)",
+    "  retrywitness demo [--json]         Run broken vs safe checkout retry demo",
+    "  retrywitness demo expiry [--json]  Run Resend 24h idempotency TTL expiry demo",
     "  retrywitness --version             Print version",
     "  retrywitness --help                Show this help",
   ].join("\n");
