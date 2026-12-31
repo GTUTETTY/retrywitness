@@ -110,6 +110,8 @@ A handler that accidentally reuses a constant key across separate orders still p
 
 - **`examples/checkout/checkout.ts`** — Broken vs. safe payment retry loop under `disconnect-after-commit`.
 - **`examples/resend-email/send-email.ts`** — Resend-compatible client distinguishing retryable `409 concurrent_idempotent_requests` from fatal `409 invalid_idempotent_request`.
+- **`examples/incident-alert/alert-dispatch.ts`** — Preventing duplicate on-call pages when an alerting webhook times out after committing while preserving distinct incident/recovery transitions.
+- **`examples/billing-webhook/usage-event.ts`** — Reconciling concurrent duplicate metered-billing / entitlement webhook deliveries via `inFlightDelayMs` (`409` lock backoff) to exactly 1 billed effect.
 - **`examples/ai-agent-tool/tool-call.ts`** — Preventing duplicate external tickets/actions when an AI agent retries a tool call using a deterministic `(conversationId, toolCallId)` key.
 - **`examples/temporal-activity/activity.ts`** — Verifying Temporal Activity retry safety with a `workflowId:runId:activityId` key (never keyed by `attempt`).
 - **`labs/temporal-worker/`** — Isolated integration workspace running a real Temporal local test server, real Temporal Worker, and real Activity retries against `RetryWitness` (catching both per-attempt key bugs and cross-workflow-run key bugs while keeping the core package zero-dependency).
