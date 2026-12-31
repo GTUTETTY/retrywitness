@@ -1,8 +1,20 @@
 {
   "name": "retrywitness",
   "version": "0.1.0",
-  "description": "Deterministic testing for retry-induced duplicate side effects.",
+  "description": "Deterministic testing for retry-induced duplicate side effects, provider TTL expiry, and HTTP 409 lock conflicts.",
+  "author": "Timucin Ilmaz <timucinilmaz@gmail.com>",
   "license": "MIT",
+  "homepage": "https://github.com/GTUTETTY/retrywitness#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GTUTETTY/retrywitness.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GTUTETTY/retrywitness/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "retrywitness": "./dist/cli.js"
@@ -24,6 +36,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "npm run check",
     "test": "npm run build && vitest run",
     "test:unit": "vitest run tests/unit",
     "test:integration": "npm run build && vitest run tests/integration",
@@ -37,7 +50,9 @@
     "testing",
     "distributed-systems",
     "vitest",
-    "reliability"
+    "reliability",
+    "resend",
+    "virtual-clock"
   ],
   "devDependencies": {
     "@types/node": "^22.15.0",

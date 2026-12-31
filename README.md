@@ -51,6 +51,10 @@ Pass `--json` (`npx retrywitness demo --json` or `npx retrywitness demo expiry -
 
 ## Quick SDK Examples
 
+```bash
+npm install -D retrywitness
+```
+
 ### 1. Lost Response After Commit
 
 ```ts
