@@ -25,7 +25,7 @@ export interface InvoiceReceipt {
 
 /**
  * Safe Activity pattern: derives the idempotency key from
- * `(workflowId, runId, activityId)` — NEVER from `attempt`!
+ * `(workflowId, runId, activityId)`, never from `attempt`.
  *
  * When a worker crashes or loses the HTTP response after the downstream API
  * commits the invoice, Temporal retries the Activity with `attempt = 2` while

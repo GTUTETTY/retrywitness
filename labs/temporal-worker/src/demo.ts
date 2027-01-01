@@ -7,7 +7,7 @@ async function main(): Promise<void> {
     "RetryWitness + Real Temporal Worker Integration Lab",
     "Real Temporal Worker · Real Activity Retry · Real HTTP Transport",
     "",
-    "1) Single Workflow Run — disconnect-after-commit on Activity Attempt 1",
+    "1) Single Workflow Run: disconnect-after-commit on Activity Attempt 1",
     "Strategy                    Attempts   Charges   Result",
     "-------------------------------------------------------",
     ...report.singleRun.map(
